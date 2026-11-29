@@ -6,7 +6,7 @@
  *  - autocomplétion des champs du formulaire (auteur, éditeur, thème, emplacement, titre)
  */
 
-const VERSION = "v7.1";
+const VERSION = "v7.2";
 
 /* ============ Leçon v7-a : normaliser les clés ============ */
 /* "Thème" (accent) et "Date ajout" (espace) ne collent pas avec l.theme / l.date.
