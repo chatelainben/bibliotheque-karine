@@ -12,14 +12,18 @@
 </head>
 <body>
   <header>
-    <h1>📚 Bibliothèque de Karine <small id="version">v4</small></h1>
+    <h1>📚 Bibliothèque de Karine <small id="version">v7</small></h1>
     <p id="compteur">Chargement…</p>
     <p id="erreur-globale" class="invisible"></p>
   </header>
 
   <main>
-    <input id="recherche" type="search" placeholder="Titre, auteur, ISBN…"
-           autocomplete="off" autocapitalize="none">
+    <!-- La zone de recherche contient la barre + la liste de suggestions -->
+    <div class="zone-recherche">
+      <input id="recherche" type="search" placeholder="Titre, auteur, ISBN…"
+             autocomplete="off" autocapitalize="none">
+      <ul id="suggestions" class="invisible"></ul>
+    </div>
     <div class="filtres">
       <select id="filtre-theme"><option value="">Tous les thèmes</option></select>
       <select id="filtre-niveau"><option value="">Tous les niveaux</option></select>
@@ -30,7 +34,6 @@
 
   <button id="btn-ajouter" onclick="ouvrirAjout()">➕ Ajouter</button>
 
-  <!-- Fenêtre d'ajout : invisible par défaut grâce à la classe CSS "invisible" -->
   <div id="modale" class="invisible">
     <div class="modale-contenu" id="fond-modale">
 
@@ -55,9 +58,10 @@
 
       <div id="vue-formulaire" class="invisible">
         <h2>Nouveau livre</h2>
-        <label>Titre *<input id="f-titre"></label>
-        <label>Auteur<input id="f-auteur"></label>
-        <label>Éditeur<input id="f-editeur"></label>
+        <!-- Les champs proposent les valeurs déjà connues (autocomplétion) -->
+        <label>Titre *<input id="f-titre" list="liste-titres"></label>
+        <label>Auteur<input id="f-auteur" list="liste-auteurs"></label>
+        <label>Éditeur<input id="f-editeur" list="liste-editeurs"></label>
         <label>ISBN<input id="f-isbn"></label>
         <label>Niveau
           <select id="f-niveau">
@@ -68,8 +72,7 @@
           </select>
         </label>
         <label>Thème<input id="f-theme" list="liste-themes"></label>
-        <datalist id="liste-themes"></datalist>
-        <label>Emplacement<input id="f-emplacement" placeholder="Ex. étagère salon, boîte 3"></label>
+        <label>Emplacement<input id="f-emplacement" list="liste-emplacements" placeholder="Ex. étagère salon, boîte 3"></label>
         <p id="erreur-ajout" class="invisible"></p>
         <div class="boutons">
           <button class="principal" onclick="enregistrerLivre()">💾 Enregistrer</button>
@@ -80,6 +83,13 @@
 
     </div>
   </div>
+
+  <!-- Listes cachées pour l'autocomplétion des champs -->
+  <datalist id="liste-titres"></datalist>
+  <datalist id="liste-auteurs"></datalist>
+  <datalist id="liste-editeurs"></datalist>
+  <datalist id="liste-themes"></datalist>
+  <datalist id="liste-emplacements"></datalist>
 
   <script src="config.js"></script>
   <script src="app.js"></script>

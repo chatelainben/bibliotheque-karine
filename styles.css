@@ -7,8 +7,6 @@ body {
   color: #222;
 }
 
-/* Notre propre mécanisme de masquage : plus fiable que l'attribut HTML
-   "hidden", qui peut être annulé par un autre style sans qu'on s'en rende compte. */
 .invisible { display: none !important; }
 
 header { background: #4a6da7; color: #fff; padding: 16px; text-align: center; }
@@ -20,10 +18,26 @@ header p  { margin: 4px 0 0; opacity: 0.85; font-size: 0.9rem; }
 
 main { max-width: 640px; margin: 0 auto; padding: 12px; padding-bottom: 80px; }
 
+/* Zone de recherche : barre + suggestions dans un conteneur relatif */
+.zone-recherche { position: relative; }
+
 #recherche {
   width: 100%; padding: 14px; font-size: 1.05rem;
   border: 2px solid #4a6da7; border-radius: 12px;
 }
+
+/* La boîte de suggestions, juste sous la barre */
+#suggestions {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 15;
+  list-style: none; margin: 2px 0 0; padding: 4px;
+  background: #fff; border: 1px solid #d0d7e3; border-radius: 12px;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.15); max-height: 320px; overflow-y: auto;
+}
+#suggestions li { padding: 10px 12px; border-radius: 8px; cursor: pointer; }
+#suggestions li:active, #suggestions li:hover { background: #e8eefb; }
+#suggestions .titre { font-weight: 600; }
+#suggestions .sous { display: block; color: #667; font-size: 0.85rem; margin-top: 2px; }
+#suggestions .badge { float: right; font-size: 0.75rem; color: #2e9e2e; }
 
 .filtres { display: flex; gap: 8px; margin: 10px 0; }
 .filtres select {

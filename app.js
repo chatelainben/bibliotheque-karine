@@ -1,463 +1,445 @@
-// ============================================================
-// APP.JS - v6 : cascade BnF -> Google Books -> Open Library
-// ============================================================
-// La BnF (Bibliothèque nationale de France) catalogue quasiment tous
-// les livres publiés en France : c'est notre meilleure source pour
-// les albums jeunesse. Comme le navigateur n'a pas le droit de
-// l'interroger directement (CORS), c'est notre Apps Script qui le
-// fait pour nous (rôle de "serveur proxy").
+/* Bibliothèque de Karine — v7
+ * Nouveautés v7 :
+ *  - clés de colonnes normalisées (Thème → theme, Date ajout → date_ajout)
+ *  → répare le filtre "Tous les thèmes" et les badges de thème
+ *  - suggestions sous la barre de recherche (titres de la base)
+ *  - autocomplétion des champs du formulaire (auteur, éditeur, thème, emplacement, titre)
+ */
 
-const VERSION = "v6";
+const VERSION = "v7";
 
-let livres = [];
-let scanner = null;
-
-window.onerror = function (message) {
-  const zone = document.getElementById("erreur-globale");
-  if (zone) {
-    zone.textContent = "Erreur : " + message;
-    zone.classList.remove("invisible");
-  }
-};
-
-// ============================================================
-// AFFICHER / MASQUER
-// ============================================================
-
-function montrer(id)   { document.getElementById(id).classList.remove("invisible"); }
-function cacher(id)    { document.getElementById(id).classList.add("invisible"); }
-
-// ============================================================
-// OUTILS
-// ============================================================
-
-function echapper(s) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/* ============ Leçon v7-a : normaliser les clés ============ */
+/* "Thème" (accent) et "Date ajout" (espace) ne collent pas avec l.theme / l.date.
+ * On transforme toute clé en minuscules sans accents ni espaces. */
+function cleNormalisee(enTete) {
+  return String(enTete)
+    .toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // enlève les accents
+    .replace(/[^a-z0-9]+/g, "_")                     // espaces → _
+    .replace(/^_+|_+$/g, "");
 }
+/* Maintenant "Thème" → "theme" et "Date ajout" → "date_ajout" */
 
-function normaliser(s) {
-  return (s || "").toLowerCase()
+function normaliser(t) {
+  return String(t || "")
+    .toLowerCase()
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-    .replace(/['’-]/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
 
-function isbnChiffres(s) {
-  return (s || "").replace(/\D/g, "");
+/* Un ISBN réduit à ses chiffres (ignore tirets et espaces) */
+function isbnChiffres(isbn) {
+  return String(isbn || "").replace(/\D/g, "");
 }
 
-function scriptConfigue() {
-  return typeof SCRIPT_URL !== "undefined" &&
-         SCRIPT_URL.indexOf("http") === 0 &&
-         SCRIPT_URL !== "A_COLLER_ICI_APPS_SCRIPT";
-}
+/* ============ État global ============ */
+let livres = [];        // la bibliothèque complète
+let dernierScan = "";  // dernier ISBN scanné
 
-// ============================================================
-// CHARGER ET CHERCHER
-// ============================================================
-
+/* ============ Chargement des livres ============ */
 async function chargerLivres() {
-  if (typeof CSV_URL === "undefined" || CSV_URL === "A_COLLER_ICI") {
-    throw new Error("config");
-  }
-  const reponse = await fetch(CSV_URL);
-  if (!reponse.ok) throw new Error("reseau");
-  livres = parserCSV(await reponse.text());
+  const rep = await fetch(CONFIG.CSV_URL, { cache: "no-store" });
+  const texte = await rep.text();
+  livres = parserCSV(texte);
+  document.getElementById("compteur").textContent =
+    livres.length + " livres dans la base";
+  remplirFiltres();
+  afficher();
 }
 
+/* ============ Leçon v7-b : parserCSV avec clés normalisées ============ */
 function parserCSV(texte) {
-  const lignes = [];
-  let champ = "", ligne = [], dansGuillemets = false;
-  for (let i = 0; i < texte.length; i++) {
-    const c = texte[i];
-    if (dansGuillemets) {
-      if (c === '"') { dansGuillemets = false; }
-      else { champ += c; }
-    } else if (c === '"') { dansGuillemets = true; }
-    else if (c === ",") { ligne.push(champ); champ = ""; }
-    else if (c === "\n") { ligne.push(champ.trim()); lignes.push(ligne); ligne = []; champ = ""; }
-    else if (c !== "\r") { champ += c; }
-  }
-  if (champ || ligne.length) { ligne.push(champ.trim()); lignes.push(ligne); }
-  const entetes = lignes.shift().map(h => h.toLowerCase().trim());
+  const lignes = texte.replace(/\r/g, "").split("\n").filter(l => l.trim() !== "");
+  if (lignes.length === 0) return [];
+  const separateur = lignes[0].includes(";") ? ";" : ",";
+  const enTetes = lignes[0].split(separateur).map(cleNormalisee); // ← ICI
   const resultat = [];
-  for (const l of lignes) {
-    if (!l[0]) continue;
-    const obj = {};
-    entetes.forEach((h, i) => { obj[h] = (l[i] || "").trim(); });
-    resultat.push(obj);
+  for (let i = 1; i < lignes.length; i++) {
+    const cellules = lignes[i].split(separateur);
+    const livre = {};
+    enTetes.forEach((cle, j) => { livre[cle] = (cellules[j] || "").trim(); });
+    resultat.push(livre);
   }
   return resultat;
 }
 
-function rechercheCorrespond(livre, q) {
-  const cible = normaliser(livre.titre + " " + livre.auteur + " " + livre.editeur + " " + livre.isbn);
-  return q.split(" ").every(mot => cible.includes(mot));
-}
-
-async function rafraichirEnDirect() {
-  if (!scriptConfigue()) return false;
-  try {
-    const reponse = await fetch(SCRIPT_URL, { method: "GET" });
-    if (!reponse.ok) return false;
-    const donnees = await reponse.json();
-    if (donnees && donnees.livres && donnees.livres.length) {
-      livres = donnees.livres;
-      remplirFiltres();
-      afficher();
-      return true;
-    }
-  } catch (e) { /* réseau indisponible : on garde la liste locale */ }
-  return false;
-}
-
+/* ============ Affichage de la liste ============ */
 function afficher() {
   const q = normaliser(document.getElementById("recherche").value);
-  const theme = document.getElementById("filtre-theme").value;
-  const niveau = document.getElementById("filtre-niveau").value;
-
-  const resultats = livres.filter(l =>
-    rechercheCorrespond(l, q) &&
-    (!theme  || l.theme  === theme) &&
-    (!niveau || l.niveau === niveau)
-  );
-
+  const fTheme = document.getElementById("filtre-theme").value;
+  const fNiveau = document.getElementById("filtre-niveau").value;
   const liste = document.getElementById("liste");
-  liste.innerHTML = "";
-  for (const l of resultats) {
-    const li = document.createElement("li");
-    li.className = "livre";
-    const qChiffres = isbnChiffres(q);
-    if (/^\d{9,13}$/.test(qChiffres) && isbnChiffres(l.isbn) === qChiffres && qChiffres.length >= 9) {
-      li.classList.add("deja-possede");
+  const ul = [];
+
+  for (const l of livres) {
+    if (fTheme && (l.theme || "") !== fTheme) continue;
+    if (fNiveau && (l.niveau || "") !== fNiveau) continue;
+    if (q) {
+      const champ = normaliser(l.titre + " " + l.auteur + " " + l.editeur + " " + l.isbn);
+      if (!champ.includes(q)) continue;
     }
-    const meta = [];
-    if (l.theme)  meta.push("🏷️ " + l.theme);
-    if (l.niveau) meta.push("🎓 " + l.niveau);
-    if (l.editeur) meta.push("🏛️ " + l.editeur);
-    if (l.emplacement) meta.push("📍 " + l.emplacement);
-    li.innerHTML =
-      "<h2>" + echapper(l.titre) + "</h2>" +
-      "<p class=\"auteur\">" + echapper(l.auteur || "Auteur inconnu") + "</p>" +
-      (meta.length ? "<div class=\"meta\">" + meta.map(m => "<span>" + echapper(m) + "</span>").join("") + "</div>" : "");
-    liste.appendChild(li);
+    ul.push(
+      '<li class="livre">' +
+        "<h2>" + (l.titre || "(sans titre)") + "</h2>" +
+        '<p class="auteur">' + (l.auteur || "Auteur inconnu") +
+          (l.editeur ? " — " + l.editeur : "") + "</p>" +
+        '<div class="meta">' +
+          (l.niveau ? "<span>" + l.niveau + "</span>" : "") +
+          (l.theme ? "<span>" + l.theme + "</span>" : "") +
+          (l.emplacement ? "<span>📍 " + l.emplacement + "</span>" : "") +
+        "</div>" +
+      "</li>"
+    );
   }
 
-  document.getElementById("vide").hidden = resultats.length > 0;
-  document.getElementById("compteur").textContent =
-    q || theme || niveau
-      ? resultats.length + " livre(s) trouvé(s) sur " + livres.length
-      : livres.length + " livres référencés";
+  liste.innerHTML = ul.join("");
+  document.getElementById("vide").hidden = ul.length !== 0;
 }
 
+/* ============ Filtres + listes d'autocomplétion ============ */
 function remplirFiltres() {
-  const paires = [["filtre-theme", "theme"], ["filtre-niveau", "niveau"]];
-  for (const [id, cle] of paires) {
-    const select = document.getElementById(id);
-    select.innerHTML = "<option value=\"\">" + (id === "filtre-theme" ? "Tous les thèmes" : "Tous les niveaux") + "</option>";
-    for (const v of [...new Set(livres.map(l => l[cle]).filter(Boolean))].sort()) {
-      const option = document.createElement("option");
-      option.value = v; option.textContent = v;
-      select.appendChild(option);
-    }
-    select.value = "";
-    select.addEventListener("change", afficher);
+  const themes = new Set();
+  const niveaux = new Set();
+  const auteurs = new Set();
+  const editeurs = new Set();
+  const emplacements = new Set();
+  const titres = new Set();
+
+  for (const l of livres) {
+    if (l.theme) themes.add(l.theme);
+    if (l.niveau) niveaux.add(l.niveau);
+    if (l.auteur) l.auteur.split(/[,\/&]/).forEach(a => { const t = a.trim(); if (t) auteurs.add(t); });
+    if (l.editeur) editeurs.add(l.editeur);
+    if (l.emplacement) emplacements.add(l.emplacement);
+    if (l.titre) titres.add(l.titre);
   }
-  document.getElementById("liste-themes").innerHTML =
-    [...new Set(livres.map(l => l.theme).filter(Boolean))]
-      .sort().map(t => "<option value=\"" + echapper(t) + "\">").join("");
+
+  const trier = s => Array.from(s).sort((a, b) => a.localeCompare(b, "fr"));
+
+  const fTheme = document.getElementById("filtre-theme");
+  const fNiveau = document.getElementById("filtre-niveau");
+  const themeCourant = fTheme.value, niveauCourant = fNiveau.value;
+  fTheme.innerHTML = '<option value="">Tous les thèmes</option>' +
+    trier(themes).map(t => "<option>" + t + "</option>").join("");
+  fNiveau.innerHTML = '<option value="">Tous les niveaux</option>' +
+    trier(niveaux).map(n => "<option>" + n + "</option>").join("");
+  fTheme.value = themeCourant; fNiveau.value = niveauCourant;
+
+  /* Les <datalist> du formulaire de saisie */
+  remplirDatalist("liste-titres", trier(titres));
+  remplirDatalist("liste-auteurs", trier(auteurs));
+  remplirDatalist("liste-editeurs", trier(editeurs));
+  remplirDatalist("liste-themes", trier(themes));
+  remplirDatalist("liste-emplacements", trier(emplacements));
 }
 
-// ============================================================
-// LA FENÊTRE D'AJOUT
-// ============================================================
+function remplirDatalist(id, valeurs) {
+  const dl = document.getElementById(id);
+  if (!dl) return;
+  dl.innerHTML = valeurs.map(v => "<option value=\"" + v.replace(/"/g, "&quot;") + "\">").join("");
+}
 
+/* ============ Leçon v7-c : suggestions sous la recherche ============ */
+/* Pendant la frappe, on propose les titres de la base qui contiennent le texte saisi.
+ * Cliquer une suggestion remplit la barre et affiche le livre. */
+function majSuggestions() {
+  const boite = document.getElementById("suggestions");
+  const q = normaliser(document.getElementById("recherche").value);
+
+  if (q.length < 2) { boite.classList.add("invisible"); return; }
+
+  const trouves = [];
+  for (const l of livres) {
+    if (trouves.length >= 8) break;
+    if (normaliser(l.titre).includes(q)) trouves.push(l);
+  }
+  /* Si on tape un nom d'auteur, on propose aussi ses livres */
+  if (trouves.length < 8) {
+    for (const l of livres) {
+      if (trouves.length >= 8) break;
+      if (!normaliser(l.titre).includes(q) && normaliser(l.auteur).includes(q)) trouves.push(l);
+    }
+  }
+
+  if (trouves.length === 0) { boite.classList.add("invisible"); return; }
+
+  boite.innerHTML = trouves.map(function (l) {
+    return '<li data-titre="' + l.titre.replace(/"/g, "&quot;") + '">' +
+      '<span class="badge">possédé ✓</span>' +
+      '<span class="titre">' + l.titre + "</span>" +
+      '<span class="sous">' + (l.auteur || "Auteur inconnu") +
+        (l.theme ? " — " + l.theme : "") + "</span>" +
+    "</li>";
+  }).join("");
+
+  /* mousedown se déclenche avant le blur de l'input : le clic est bien capté */
+  boite.querySelectorAll("li").forEach(function (li) {
+    li.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+      document.getElementById("recherche").value = li.dataset.titre;
+      masquerSuggestions();
+      afficher();
+    });
+  });
+
+  boite.classList.remove("invisible");
+}
+
+function masquerSuggestions() {
+  document.getElementById("suggestions").classList.add("invisible");
+}
+
+/* ============ Modale d'ajout ============ */
 function ouvrirAjout() {
-  montrer("modale");
+  document.getElementById("modale").classList.remove("invisible");
   afficherVue("scan");
 }
 
 function fermerAjout() {
   arreterScan();
-  cacher("modale");
+  document.getElementById("modale").classList.add("invisible");
 }
 
-function afficherVue(nom) {
-  cacher("vue-scan");
-  cacher("vue-verdict");
-  cacher("vue-formulaire");
-  montrer("vue-" + nom);
-  arreterScan();
+function afficherVue(vue) {
+  ["scan", "verdict", "formulaire"].forEach(function (v) {
+    document.getElementById("vue-" + v).classList.toggle("invisible", v !== vue);
+  });
+  if (vue !== "scan") arreterScan();
 }
 
-document.addEventListener("click", function (e) {
-  const modale = document.getElementById("modale");
-  if (!modale.classList.contains("invisible") && e.target === modale) {
-    fermerAjout();
-  }
-});
-
-// ============================================================
-// LE SCAN DE CODE-BARRES
-// ============================================================
+/* ============ Scan et saisie ISBN ============ */
+let scannerActif = null;
 
 function demarrerScanManuel() {
-  const etat = document.getElementById("etat-scan");
-
-  if (typeof Html5Qrcode === "undefined") {
-    etat.textContent = "⚠️ Bibliothèque de scan non chargée (connexion internet ?). Utilise la saisie manuelle ci-dessous.";
-    return;
+  document.getElementById("etat-scan").textContent = "Mise en route de la caméra…";
+  document.getElementById("btn-demarrer-scan").classList.add("invisible");
+  document.getElementById("btn-stop-scan").classList.remove("invisible");
+  try {
+    scannerActif = new Html5Qrcode("lecteur");
+    scannerActif.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 250, height: 150 } },
+      function (texteDecode) { arreterScan(); traiterISBN(texteDecode); }
+    ).then(function () {
+      document.getElementById("etat-scan").textContent = "Vise le code-barres au dos du livre.";
+    }).catch(function (err) {
+      document.getElementById("etat-scan").textContent = "Caméra impossible : " + err;
+      document.getElementById("btn-demarrer-scan").classList.remove("invisible");
+      document.getElementById("btn-stop-scan").classList.add("invisible");
+    });
+  } catch (e) {
+    document.getElementById("etat-scan").textContent = "Erreur : " + e.message;
   }
-  if (scanner) return;
-
-  etat.textContent = "Caméra en cours de démarrage… autorise l'accès si demandé.";
-  scanner = new Html5Qrcode("lecteur");
-  scanner.start(
-    { facingMode: "environment" },
-    { fps: 10, qrbox: { width: 250, height: 150 } },
-    (isbn) => {
-      arreterScan();
-      chercherISBN(isbn);
-    },
-    () => {}
-  ).then(function () {
-    etat.textContent = "Vise le code-barres au dos du livre 📖";
-    montrer("btn-stop-scan");
-  }).catch(function (err) {
-    scanner = null;
-    etat.textContent = "⚠️ Caméra indisponible (" + err + "). Utilise la saisie manuelle ci-dessous.";
-  });
 }
 
 function arreterScan() {
-  if (!scanner) return;
-  try {
-    scanner.stop().then(function () { scanner.clear(); scanner = null; })
-      .catch(function () { scanner = null; });
-  } catch (e) { scanner = null; }
-  document.getElementById("lecteur").innerHTML = "";
-  cacher("btn-stop-scan");
+  document.getElementById("btn-demarrer-scan").classList.remove("invisible");
+  document.getElementById("btn-stop-scan").classList.add("invisible");
+  if (scannerActif) {
+    scannerActif.stop().catch(function () {});
+    scannerActif = null;
+  }
 }
 
 function chercherISBNManuel() {
-  const isbn = document.getElementById("isbn-manuel").value.trim();
-  chercherISBN(isbn);
+  const saisie = isbnChiffres(document.getElementById("isbn-manuel").value);
+  if (saisie.length < 10) {
+    document.getElementById("etat-scan").textContent = "ISBN trop court, recommence.";
+    return;
+  }
+  traiterISBN(saisie);
 }
 
-// ============================================================
-// LA CASCADE DE SOURCES (v6 : BnF d'abord)
-// ============================================================
+/* ============ Vérification "déjà possédé" en direct ============ */
+async function rafraichirEnDirect() {
+  try {
+    const rep = await fetch(CONFIG.SCRIPT_URL + "?t=" + Date.now(), { cache: "no-store" });
+    const donnees = await rep.json();
+    if (donnees && Array.isArray(donnees.livres)) {
+      /* Le serveur renvoie aussi des clés accentuées : on renormalise */
+      livres = donnees.livres.map(function (l) {
+        const propre = {};
+        Object.keys(l).forEach(function (cle) { propre[cleNormalisee(cle)] = l[cle]; });
+        return propre;
+      });
+      document.getElementById("compteur").textContent =
+        livres.length + " livres dans la base";
+      remplirFiltres();
+    }
+  } catch (e) { /* pas grave : on garde la copie CSV */ }
+}
 
-// ---- Source 1 : BnF, via notre Apps Script (rôle de serveur) ----
-async function chercherSurBnf(isbn) {
-  if (!scriptConfigue()) return null;
-  const url = SCRIPT_URL + "?action=isbn&isbn=" + encodeURIComponent(isbn);
-  const reponse = await fetch(url);
-  if (!reponse.ok) return null;
-  const infos = await reponse.json();
-  if (infos && infos.titre) return infos;
+/* ============ Le cascade ISBN : BnF → Google Books → Open Library ============ */
+async function traiterISBN(isbnBrut) {
+  const isbn = isbnChiffres(isbnBrut);
+  dernierScan = isbn;
+  document.getElementById("isbn-manuel").value = "";
+  afficherVue("verdict");
+  const verdict = document.getElementById("verdict");
+  verdict.className = "";
+  verdict.innerHTML = "Recherche en cours…";
+
+  await rafraichirEnDirect(); /* données à jour avant de conclure */
+
+  /* 1) Déjà dans la base ? */
+  const possede = livres.find(function (l) { return isbnChiffres(l.isbn) === isbn; });
+  if (possede) {
+    verdict.className = "possede";
+    verdict.innerHTML = "✅ <b>Déjà dans la base !</b><br>" +
+      possede.titre + (possede.auteur ? " — " + possede.auteur : "") +
+      (possede.emplacement ? "<br>📍 " + possede.emplacement : "");
+    return;
+  }
+
+  /* 2) Chercher les infos du livre */
+  let infos = null;
+  infos = infos || await chercherBnF(isbn);
+  infos = infos || await chercherGoogleBooks(isbn);
+  infos = infos || await chercherOpenLibrary(isbn);
+
+  verdict.className = "nouveau";
+  if (infos) {
+    verdict.innerHTML = "📖 Nouveau livre reconnu :<br><b>" + infos.titre + "</b>" +
+      (infos.auteur ? "<br>" + infos.auteur : "") +
+      (infos.editeur ? "<br>" + infos.editeur : "");
+    preRemplirFormulaire(infos);
+    afficherVue("formulaire");
+    document.getElementById("f-titre").focus();
+  } else {
+    verdict.innerHTML = "❓ Non répertorié. Remplis la fiche à la main.";
+    preRemplirFormulaire({ isbn: isbn });
+    afficherVue("formulaire");
+    document.getElementById("f-titre").focus();
+  }
+}
+
+/* BnF via notre Apps Script (le navigateur ne peut pas interroger la BnF directement) */
+async function chercherBnF(isbn) {
+  try {
+    const rep = await fetch(CONFIG.SCRIPT_URL + "?action=isbn&isbn=" + encodeURIComponent(isbn));
+    const d = await rep.json();
+    if (d && d.trouve && d.titre) {
+      return { titre: d.titre, auteur: d.auteur || "", editeur: d.editeur || "", isbn: isbn };
+    }
+  } catch (e) {}
   return null;
 }
 
-// ---- Source 2 : Google Books ----
-async function chercherSurGoogleBooks(isbn) {
-  const reponse = await fetch("https://www.googleapis.com/books/v1/volumes?q=isbn:" + isbn + "&country=FR");
-  if (!reponse.ok) return null;
-  const donnees = await reponse.json();
-  if (!donnees.items || !donnees.items.length) return null;
-  const v = donnees.items[0].volumeInfo;
-  return {
-    titre: v.title || "",
-    auteur: (v.authors || []).join(", "),
-    editeur: v.publisher || "",
-    isbn: isbn,
-    source: "Google Books"
-  };
+async function chercherGoogleBooks(isbn) {
+  try {
+    const rep = await fetch("https://www.googleapis.com/books/v1/volumes?q=isbn:" + isbn + "&country=FR");
+    const d = await rep.json();
+    if (d.totalItems && d.items && d.items.length > 0) {
+      const v = d.items[0].volumeInfo;
+      return {
+        titre: (v.title || "") + (v.subtitle ? " — " + v.subtitle : ""),
+        auteur: (v.authors || []).join(", "),
+        editeur: v.publisher || "",
+        isbn: isbn
+      };
+    }
+  } catch (e) {}
+  return null;
 }
 
-// ---- Source 3 : Open Library ----
-async function chercherSurOpenLibrary(isbn) {
-  const reponse = await fetch("https://openlibrary.org/isbn/" + isbn + ".json");
-  if (!reponse.ok) return null;
-  const livre = await reponse.json();
-  const infos = {
-    titre: livre.title || "",
-    auteur: "",
-    editeur: (livre.publishers || [])[0] || "",
-    isbn: isbn,
-    source: "Open Library"
-  };
-  if (livre.authors && livre.authors[0]) {
-    try {
-      const ra = await fetch("https://openlibrary.org" + livre.authors[0].key + ".json");
-      if (ra.ok) infos.auteur = (await ra.json()).name || "";
-    } catch (e) { /* on garde l'auteur vide */ }
-  }
-  return infos.titre ? infos : null;
+async function chercherOpenLibrary(isbn) {
+  try {
+    const rep = await fetch("https://openlibrary.org/api/books?bibkeys=ISBN:" + isbn +
+      "&format=json&jscmd=data");
+    const d = await rep.json();
+    const c = d["ISBN:" + isbn];
+    if (c) {
+      return {
+        titre: c.title || "",
+        auteur: (c.authors || []).map(function (a) { return a.name; }).join(", "),
+        editeur: (c.publishers || []).map(function (p) { return p.name; }).join(", "),
+        isbn: isbn
+      };
+    }
+  } catch (e) {}
+  return null;
 }
 
-async function trouverInfosLivre(isbn) {
-  // Ordre de la cascade : la meilleure source pour le français d'abord.
-  const sources = [chercherSurBnf, chercherSurGoogleBooks, chercherSurOpenLibrary];
-  for (const source of sources) {
-    try {
-      const infos = await source(isbn);
-      if (infos && infos.titre) return infos;
-    } catch (e) { /* source indisponible : on continue */ }
-  }
-  return { titre: "", auteur: "", editeur: "", isbn: isbn, source: "" };
+function preRemplirFormulaire(infos) {
+  document.getElementById("f-titre").value = infos.titre || "";
+  document.getElementById("f-auteur").value = infos.auteur || "";
+  document.getElementById("f-editeur").value = infos.editeur || "";
+  document.getElementById("f-isbn").value = infos.isbn || dernierScan || "";
+  document.getElementById("f-theme").value = "";
+  document.getElementById("f-emplacement").value = "";
 }
 
-// ---- LE GRAND ORCHESTRATEUR ----
-async function chercherISBN(isbn) {
-  isbn = isbnChiffres(isbn);
-  document.getElementById("isbn-manuel").value = "";
-  if (isbn.length < 9) {
-    alert("ISBN invalide");
-    afficherVue("scan");
+/* ============ Enregistrement (avec garde-fou anti-doublon) ============ */
+async function enregistrerLivre() {
+  const err = document.getElementById("erreur-ajout");
+  err.classList.add("invisible");
+
+  const titre = document.getElementById("f-titre").value.trim();
+  const isbnSaisi = isbnChiffres(document.getElementById("f-isbn").value);
+  if (!titre) {
+    err.textContent = "Le titre est obligatoire.";
+    err.classList.remove("invisible");
     return;
   }
 
-  // Étape 1 : déjà dans la liste locale ?
-  let deja = livres.find(l => isbnChiffres(l.isbn) === isbn);
-
-  // Étape 2 : sinon, vérification en direct (la liste locale peut être périmée)
-  if (!deja) {
-    const verdict = document.getElementById("verdict");
-    verdict.className = "nouveau";
-    verdict.innerHTML = "<h2>Vérification en direct…</h2><p>On interroge la bibliothèque à jour.</p>";
-    afficherVue("verdict");
-
-    const ok = await rafraichirEnDirect();
-    if (ok) {
-      deja = livres.find(l => isbnChiffres(l.isbn) === isbn);
+  /* Garde-fou : ISBN déjà présent ? */
+  if (isbnSaisi) {
+    const doublon = livres.find(function (l) {
+      return isbnChiffres(l.isbn) === isbnSaisi && l.titre !== titre;
+    });
+    if (doublon) {
+      err.textContent = "Cet ISBN est déjà enregistré pour « " + doublon.titre + " ».";
+      err.classList.remove("invisible");
+      return;
     }
   }
 
-  if (deja) {
-    const verdict = document.getElementById("verdict");
-    verdict.className = "possede";
-    verdict.innerHTML =
-      "<h2>✅ Déjà possédé !</h2>" +
-      "<p><b>" + echapper(deja.titre) + "</b> — " + echapper(deja.auteur || "auteur inconnu") + "</p>" +
-      "<p>Éditeur : " + echapper(deja.editeur || "?") + (deja.emplacement ? " — 📍 " + echapper(deja.emplacement) : "") + "</p>" +
-      "<p class=\"indication\">Pas besoin de l'acheter 😊</p>";
-    afficherVue("verdict");
-    return;
-  }
-
-  // Étape 3 : non possédé -> cascade de recherche d'infos
-  const verdict = document.getElementById("verdict");
-  verdict.className = "nouveau";
-  verdict.innerHTML = "<h2>➕ Non répertorié</h2><p>Recherche des informations du livre… (BnF, Google Books, Open Library)</p>";
-  afficherVue("verdict");
-
-  const infos = await trouverInfosLivre(isbn);
-  window._infosLivre = infos;
-
-  if (infos.titre) {
-    verdict.innerHTML =
-      "<h2>➕ Non répertorié</h2>" +
-      "<p>Trouvé : <b>" + echapper(infos.titre) + "</b>" +
-      (infos.auteur ? " — " + echapper(infos.auteur) : "") + "</p>" +
-      "<p class=\"indication\">Source : " + echapper(infos.source) + " — vérifie avant d'enregistrer.</p>" +
-      "<button class=\"principal\" onclick=\"preparerFormulaire()\">Remplir la fiche ➜</button>";
-  } else {
-    verdict.innerHTML =
-      "<h2>➕ Non répertorié</h2>" +
-      "<p>Aucune info trouvée en ligne pour cet ISBN : tu peux saisir le livre à la main.</p>" +
-      "<button class=\"principal\" onclick=\"preparerFormulaire()\">Saisir la fiche ➜</button>";
-  }
-}
-
-function preparerFormulaire() {
-  const i = window._infosLivre || {};
-  document.getElementById("f-titre").value = i.titre || "";
-  document.getElementById("f-auteur").value = i.auteur || "";
-  document.getElementById("f-editeur").value = i.editeur || "";
-  document.getElementById("f-isbn").value = i.isbn || "";
-  document.getElementById("f-niveau").value = "Maternelle (album)";
-  document.getElementById("f-theme").value = "";
-  document.getElementById("f-emplacement").value = "";
-  cacher("erreur-ajout");
-  afficherVue("formulaire");
-}
-
-// ============================================================
-// ENREGISTRER
-// ============================================================
-
-async function enregistrerLivre() {
-  const erreur = document.getElementById("erreur-ajout");
-  cacher("erreur-ajout");
-
-  const livre = {
-    titre: document.getElementById("f-titre").value.trim(),
+  const corps = new URLSearchParams({
+    titre: titre,
     auteur: document.getElementById("f-auteur").value.trim(),
     editeur: document.getElementById("f-editeur").value.trim(),
-    isbn: isbnChiffres(document.getElementById("f-isbn").value),
+    isbn: isbnSaisi,
     niveau: document.getElementById("f-niveau").value,
     theme: document.getElementById("f-theme").value.trim(),
     emplacement: document.getElementById("f-emplacement").value.trim()
-  };
-
-  if (!livre.titre) {
-    erreur.textContent = "Le titre est obligatoire.";
-    montrer("erreur-ajout");
-    return;
-  }
-  if (!scriptConfigue()) {
-    erreur.textContent = "⚠️ SCRIPT_URL n'est pas encore configuré dans config.js.";
-    montrer("erreur-ajout");
-    return;
-  }
-  if (livre.isbn.length >= 9 && livres.some(l => isbnChiffres(l.isbn) === livre.isbn)) {
-    erreur.textContent = "⚠️ Cet ISBN est déjà dans la bibliothèque !";
-    montrer("erreur-ajout");
-    return;
-  }
+  });
 
   try {
-    const reponse = await fetch(SCRIPT_URL, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(livre)
-    });
-    if (!reponse.ok) throw new Error("reponse " + reponse.status);
-
-    livres.push({
-      titre: livre.titre, auteur: livre.auteur, editeur: livre.editeur,
-      isbn: livre.isbn, niveau: livre.niveau, theme: livre.theme,
-      emplacement: livre.emplacement, date: ""
-    });
+    await fetch(CONFIG.SCRIPT_URL, { method: "POST", body: corps, redirect: "follow" });
+    await rafraichirEnDirect();
     afficher();
-    alert("Livre enregistré 🎉");
     fermerAjout();
   } catch (e) {
-    erreur.textContent = "Échec de l'enregistrement : " + e.message;
-    montrer("erreur-ajout");
+    err.textContent = "Enregistrement impossible : " + e.message;
+    err.classList.remove("invisible");
   }
 }
 
-// ============================================================
-// DÉMARRAGE
-// ============================================================
+/* ============ Démarrage ============ */
+window.addEventListener("error", function (e) {
+  const p = document.getElementById("erreur-globale");
+  p.textContent = "Erreur : " + e.message;
+  p.classList.remove("invisible");
+});
 
-async function demarrer() {
-  cacher("modale");
-  document.getElementById("version").textContent = VERSION;
+document.getElementById("version").textContent = VERSION;
 
-  try {
-    await chargerLivres();
-    remplirFiltres();
-    afficher();
-  } catch (e) {
-    document.getElementById("compteur").textContent =
-      e.message === "config"
-        ? "⚠️ Il faut configurer config.js"
-        : "⚠️ Impossible de charger la bibliothèque : " + e.message;
-  }
-  document.getElementById("recherche").addEventListener("input", afficher);
-}
-demarrer();
+document.getElementById("recherche").addEventListener("input", function () {
+  afficher();
+  majSuggestions();
+});
+document.getElementById("recherche").addEventListener("blur", function () {
+  /* petit délai pour laisser le clic sur une suggestion passer */
+  setTimeout(masquerSuggestions, 150);
+});
+document.getElementById("recherche").addEventListener("keydown", function (e) {
+  if (e.key === "Escape") masquerSuggestions();
+});
+document.getElementById("filtre-theme").addEventListener("change", afficher);
+document.getElementById("filtre-niveau").addEventListener("change", afficher);
+document.getElementById("modale").addEventListener("click", function (e) {
+  if (e.target === this) fermerAjout();
+});
+
+chargerLivres();
