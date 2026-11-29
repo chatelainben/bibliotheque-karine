@@ -6,7 +6,7 @@
  *  - autocomplétion des champs du formulaire (auteur, éditeur, thème, emplacement, titre)
  */
 
-const VERSION = "v7.2";
+const VERSION = "v7.3";
 
 /* ============ Leçon v7-a : normaliser les clés ============ */
 /* "Thème" (accent) et "Date ajout" (espace) ne collent pas avec l.theme / l.date.
@@ -430,7 +430,10 @@ async function enregistrerLivre() {
     }
   }
 
-  const corps = new URLSearchParams({
+  /* Le script Apps Script attend du JSON (il fait JSON.parse).
+   * On envoyait avant du "formulaire" (titre=X&auteur=Y) : le script plantait
+   * et le navigateur affichait "Failed to fetch". Corps en JSON donc. */
+  const corps = JSON.stringify({
     titre: titre,
     auteur: document.getElementById("f-auteur").value.trim(),
     editeur: document.getElementById("f-editeur").value.trim(),
@@ -441,7 +444,8 @@ async function enregistrerLivre() {
   });
 
   try {
-    await fetch(URL_SCRIPT, { method: "POST", body: corps, redirect: "follow" });
+    const rep = await fetch(URL_SCRIPT, { method: "POST", body: corps, redirect: "follow" });
+    if (!rep.ok) throw new Error("le serveur a repondu " + rep.status);
     await rafraichirEnDirect();
     afficher();
     fermerAjout();
