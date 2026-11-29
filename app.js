@@ -6,7 +6,7 @@
  *  - autocomplétion des champs du formulaire (auteur, éditeur, thème, emplacement, titre)
  */
 
-const VERSION = "v7";
+const VERSION = "v7.1";
 
 /* ============ Leçon v7-a : normaliser les clés ============ */
 /* "Thème" (accent) et "Date ajout" (espace) ne collent pas avec l.theme / l.date.
@@ -19,6 +19,16 @@ function cleNormalisee(enTete) {
     .replace(/^_+|_+$/g, "");
 }
 /* Maintenant "Thème" → "theme" et "Date ajout" → "date_ajout" */
+
+/* ============ Leçon v7.1 : lire la config dans les deux formats ============ */
+/* config.js definit soit des constantes simples (CSV_URL, SCRIPT_URL),
+ * soit un objet CONFIG. On accepte les deux pour ne plus jamais planter ici. */
+const URL_CSV = (typeof CONFIG !== "undefined" && CONFIG.CSV_URL)
+  ? CONFIG.CSV_URL
+  : (typeof CSV_URL !== "undefined" ? CSV_URL : "");
+const URL_SCRIPT = (typeof CONFIG !== "undefined" && CONFIG.SCRIPT_URL)
+  ? CONFIG.SCRIPT_URL
+  : (typeof SCRIPT_URL !== "undefined" ? SCRIPT_URL : "");
 
 function normaliser(t) {
   return String(t || "")
@@ -39,7 +49,7 @@ let dernierScan = "";  // dernier ISBN scanné
 
 /* ============ Chargement des livres ============ */
 async function chargerLivres() {
-  const rep = await fetch(CONFIG.CSV_URL, { cache: "no-store" });
+  const rep = await fetch(URL_CSV, { cache: "no-store" });
   const texte = await rep.text();
   livres = parserCSV(texte);
   document.getElementById("compteur").textContent =
@@ -53,10 +63,35 @@ function parserCSV(texte) {
   const lignes = texte.replace(/\r/g, "").split("\n").filter(l => l.trim() !== "");
   if (lignes.length === 0) return [];
   const separateur = lignes[0].includes(";") ? ";" : ",";
-  const enTetes = lignes[0].split(separateur).map(cleNormalisee); // ← ICI
+
+  /* Un champ peut contenir le séparateur s'il est entouré de guillemets :
+   * "Le roi, la poule..." est UNE cellule, pas deux. On lit caractère
+   * par caractère en mémorisant si on est "dans les guillemets". */
+  function extraireCellules(ligne) {
+    const cellules = [];
+    let enCours = "";
+    let dansGuillemets = false;
+    for (let i = 0; i < ligne.length; i++) {
+      const c = ligne[i];
+      if (dansGuillemets) {
+        if (c === '"') {
+          if (ligne[i + 1] === '"') { enCours += '"'; i++; } /* "" = un " littéral */
+          else dansGuillemets = false;
+        } else enCours += c;
+      } else {
+        if (c === '"') dansGuillemets = true;
+        else if (c === separateur) { cellules.push(enCours); enCours = ""; }
+        else enCours += c;
+      }
+    }
+    cellules.push(enCours);
+    return cellules;
+  }
+
+  const enTetes = extraireCellules(lignes[0]).map(cleNormalisee);
   const resultat = [];
   for (let i = 1; i < lignes.length; i++) {
-    const cellules = lignes[i].split(separateur);
+    const cellules = extraireCellules(lignes[i]);
     const livre = {};
     enTetes.forEach((cle, j) => { livre[cle] = (cellules[j] || "").trim(); });
     resultat.push(livre);
@@ -254,7 +289,7 @@ function chercherISBNManuel() {
 /* ============ Vérification "déjà possédé" en direct ============ */
 async function rafraichirEnDirect() {
   try {
-    const rep = await fetch(CONFIG.SCRIPT_URL + "?t=" + Date.now(), { cache: "no-store" });
+    const rep = await fetch(URL_SCRIPT + "?t=" + Date.now(), { cache: "no-store" });
     const donnees = await rep.json();
     if (donnees && Array.isArray(donnees.livres)) {
       /* Le serveur renvoie aussi des clés accentuées : on renormalise */
@@ -317,7 +352,7 @@ async function traiterISBN(isbnBrut) {
 /* BnF via notre Apps Script (le navigateur ne peut pas interroger la BnF directement) */
 async function chercherBnF(isbn) {
   try {
-    const rep = await fetch(CONFIG.SCRIPT_URL + "?action=isbn&isbn=" + encodeURIComponent(isbn));
+    const rep = await fetch(URL_SCRIPT + "?action=isbn&isbn=" + encodeURIComponent(isbn));
     const d = await rep.json();
     if (d && d.trouve && d.titre) {
       return { titre: d.titre, auteur: d.auteur || "", editeur: d.editeur || "", isbn: isbn };
@@ -406,7 +441,7 @@ async function enregistrerLivre() {
   });
 
   try {
-    await fetch(CONFIG.SCRIPT_URL, { method: "POST", body: corps, redirect: "follow" });
+    await fetch(URL_SCRIPT, { method: "POST", body: corps, redirect: "follow" });
     await rafraichirEnDirect();
     afficher();
     fermerAjout();
@@ -417,6 +452,27 @@ async function enregistrerLivre() {
 }
 
 /* ============ Démarrage ============ */
+/* Erreurs classiques (code execute tout de suite) */
+window.addEventListener("error", function (e) {
+  const p = document.getElementById("erreur-globale");
+  p.textContent = "Erreur : " + e.message;
+  p.classList.remove("invisible");
+});
+/* Erreurs dans le code async (ex. chargement des livres) : invisibles sinon ! */
+window.addEventListener("unhandledrejection", function (e) {
+  const p = document.getElementById("erreur-globale");
+  p.textContent = "Erreur (async) : " + (e.reason && e.reason.message ? e.reason.message : e.reason);
+  p.classList.remove("invisible");
+});
+
+function afficherErreurChargement(err) {
+  const p = document.getElementById("erreur-globale");
+  p.textContent = "Impossible de charger les livres : " + (err && err.message ? err.message : err);
+  p.classList.remove("invisible");
+  document.getElementById("compteur").textContent = "Échec du chargement";
+}
+
+/* (ancien handler remplace) */
 window.addEventListener("error", function (e) {
   const p = document.getElementById("erreur-globale");
   p.textContent = "Erreur : " + e.message;
@@ -442,4 +498,4 @@ document.getElementById("modale").addEventListener("click", function (e) {
   if (e.target === this) fermerAjout();
 });
 
-chargerLivres();
+chargerLivres().catch(afficherErreurChargement);
