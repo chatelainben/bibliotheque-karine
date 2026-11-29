@@ -41,8 +41,13 @@ main { max-width: 640px; margin: 0 auto; padding: 12px; padding-bottom: 80px; }
 
 .filtres { display: flex; gap: 8px; margin: 10px 0; }
 .filtres select {
-  flex: 1; padding: 10px; font-size: 0.95rem;
+  /* flex:1 donne "1 part chacun", mais sans min-width:0 le menu refuse de
+     rétrécir sous la largeur de son option la plus longue, et pousse l'autre
+     hors de l'ecran. min-width:0 l'autorise a retrecir. */
+  flex: 1 1 0; min-width: 0; width: 50%;
+  padding: 10px; font-size: 0.95rem;
   border: 1px solid #ccc; border-radius: 10px; background: #fff;
+  text-overflow: ellipsis; /* les themes tres longs finissent par "..." */
 }
 
 #liste { list-style: none; padding: 0; margin: 0; }
